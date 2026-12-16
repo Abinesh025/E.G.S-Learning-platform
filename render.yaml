@@ -1,15 +1,11 @@
 services:
   - type: web
     name: egs-learning-platform
-    env: node
+    runtime: docker
     region: singapore   # closest region to India
-    rootDir: .          # monorepo root
-
-    # Render runs this to build everything (server deps + client dist)
-    buildCommand: npm run build
-
-    # Render runs this to start the server
-    startCommand: npm run start
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
 
     # Environment variables — set SECRET values in Render Dashboard, not here
     envVars:
@@ -17,6 +13,14 @@ services:
         value: production
       - key: PORT
         value: 10000
+      - key: DB_ODBC_DRIVER
+        value: ODBC Driver 18 for SQL Server
+      - key: DB_ENCRYPT
+        value: "true"
+      - key: DB_TRUST_SERVER_CERTIFICATE
+        value: "true"
       # The following MUST be set in Render Dashboard (secrets):
-      # MONGO_URI, JWT_SECRET, ADMIN_SECRET, CLOUDINARY_CLOUD_NAME,
-      # CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET, CLIENT_URL
+      # DB_SERVER, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD (or DB_CONNECTION_STRING),
+      # JWT_SECRET, JWT_REFRESH_SECRET, ADMIN_SECRET,
+      # CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET,
+      # CLIENT_URL, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_FROM
