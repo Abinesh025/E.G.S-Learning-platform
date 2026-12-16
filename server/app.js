@@ -24,14 +24,37 @@ const yearRoutes = require('./routes/yearRoutes')
 const app = express()
 
 // 🌐 CORS
-app.use(
-  cors({
-    origin: [process.env.CLIENT_URL, 'http://localhost:5000', 'https://127.0.0.1:5000',"https://egs-lms.vercel.app",
-      "https://e-g-s-learning-platform-sigma.vercel.app/"
-    ],
-    credentials: true,
-  })
-)
+const normalizeOrigin = (url) => (url ? url.trim().replace(/\/+$/, '') : '')
+const envOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map(normalizeOrigin)
+  .filter(Boolean)
+
+const allowedOrigins = new Set([
+  ...envOrigins,
+  'http://localhost:3500',
+  'https://localhost:3500',
+  'http://localhost:5000',
+  'https://127.0.0.1:5000',
+  'https://egs-lms.vercel.app',
+  'https://e-g-s-learning-platform-sigma.vercel.app',
+])
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow requests with no Origin header (curl, server-to-server, health checks)
+    if (!origin) return callback(null, true)
+    const normalized = normalizeOrigin(origin)
+    if (allowedOrigins.has(normalized)) {
+      return callback(null, true)
+    }
+    return callback(new Error(`CORS blocked for origin: ${origin}`))
+  },
+  credentials: true,
+}
+
+app.use(cors(corsOptions))
+app.options('*', cors(corsOptions))
 
 app.use(express.json({ limit: '10mb' }))
 app.use(express.urlencoded({ limit: '10mb', extended: true }))
