@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
-import { authService } from '../../services/api'
+import { authService, API_BASE_URL } from '../../services/api'
 import toast from 'react-hot-toast'
 import Navbar from './Navbar'
 import Footer from './Footer'
@@ -130,10 +130,7 @@ export default function Layout({ children }) {
   const getAvatarUrl = (avatarPath) => {
     if (!avatarPath) return null
     if (avatarPath.startsWith('http')) return avatarPath
-    const base = import.meta.env.VITE_API_URL
-      ? import.meta.env.VITE_API_URL.replace(/\/api$/, '')
-      : ''
-    return `${base}${avatarPath}`
+    return `${API_BASE_URL}${avatarPath.startsWith('/') ? '' : '/'}${avatarPath}`
   }
 
   const handleLogout = () => {

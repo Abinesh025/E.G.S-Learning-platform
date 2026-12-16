@@ -1,13 +1,12 @@
 import { io } from 'socket.io-client'
 import toast from 'react-hot-toast'
+import { API_BASE_URL } from './api'
 
 let socket = null
 
 export const getSocket = (token) => {
   if (!socket) {
-    const socketUrl = import.meta.env.VITE_API_URL
-      ? import.meta.env.VITE_API_URL.replace('/api', '')
-      : '/'
+    const socketUrl = API_BASE_URL || '/'
 
     socket = io(socketUrl, {
       auth: { token },

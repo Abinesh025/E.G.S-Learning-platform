@@ -1,11 +1,21 @@
 import axios from 'axios'
 import { STORAGE_KEYS, AUTH_ENDPOINTS } from '../common'
 
+const PRODUCTION_API_URL = 'https://e-g-s-learning-platform-5.onrender.com'
+
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? PRODUCTION_API_URL : '')
+)
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '')
+
 // ✅ Create Axios instance
-// In production: VITE_API_URL is '' (empty) → all /api/... paths are relative to same domain
+// In production: points to the Render backend (VITE_API_URL or PRODUCTION_API_URL)
 // In dev: VITE_API_URL is not set → baseURL is '' → Vite dev proxy handles /api → localhost:5000
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL ?? '',
+  baseURL: API_BASE_URL,
   timeout: 0, // No timeout — needed for large video/file uploads
 })
 
@@ -120,8 +130,7 @@ api.interceptors.response.use(
 
     try {
       // Use raw axios to prevent interceptor recursion
-      const baseURL = import.meta.env.VITE_API_URL ?? ''
-      const refreshEndpoint = `${baseURL}${AUTH_ENDPOINTS?.REFRESH_TOKEN || '/api/auth/refresh-token'}`
+      const refreshEndpoint = `${API_BASE_URL}${AUTH_ENDPOINTS?.REFRESH_TOKEN || '/api/auth/refresh-token'}`
       const response = await axios.post(refreshEndpoint, { refreshToken })
 
       const newAccessToken = response.data?.accessToken || response.data?.token

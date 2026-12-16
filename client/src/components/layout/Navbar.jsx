@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
 import egs from '../../assets/egs.png'
 import { Moon, Sun, Menu, Settings, MoreVertical, X, PanelLeftOpen, Pencil, User, Bell, BookOpen, Check, TrashIcon, Palette, Info, LogOut } from 'lucide-react'
-import api from '../../services/api'
+import api, { API_BASE_URL } from '../../services/api'
 import { getSocket } from '../../services/socket'
 import toast from 'react-hot-toast'
 import { useNavigate } from 'react-router-dom'
@@ -141,10 +141,7 @@ export default function Navbar({ onMenuClick, onEditProfile, onLogout, onExitAdm
     const getAvatarUrl = (avatarPath) => {
         if (!avatarPath) return null
         if (avatarPath.startsWith('http')) return avatarPath
-        const base = import.meta.env.VITE_API_URL
-            ? import.meta.env.VITE_API_URL.replace(/\/api$/, '')
-            : ''
-        return `${base}${avatarPath}`
+        return `${API_BASE_URL}${avatarPath.startsWith('/') ? '' : '/'}${avatarPath}`
     }
 
     const initials = isAdminRoute ? 'AD' : user?.name

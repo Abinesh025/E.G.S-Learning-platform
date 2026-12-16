@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import api from '../../services/api'
+import api, { API_BASE_URL } from '../../services/api'
 import toast from 'react-hot-toast'
 import {
   Activity,
@@ -94,8 +94,7 @@ export default function AdminLogs() {
   const handleDownload = () => {
     const targetType = activeTab === 'error' ? 'error' : activeTab === 'actions' ? 'actions' : 'application'
     const token = sessionStorage.getItem('adminToken')
-    const baseURL = import.meta.env.VITE_API_URL || ''
-    window.open(`${baseURL}/api/admin/logs/download?type=${targetType}&adminToken=${token}`, '_blank')
+    window.open(`${API_BASE_URL}/api/admin/logs/download?type=${targetType}&adminToken=${token}`, '_blank')
   }
 
   const toggleRow = (id) => {

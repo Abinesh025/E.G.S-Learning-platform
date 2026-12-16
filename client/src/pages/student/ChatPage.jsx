@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useAuth } from '../../context/AuthContext'
-import { chatService } from '../../services/api'
+import { chatService, API_BASE_URL } from '../../services/api'
 import { getSocket } from '../../services/socket'
 import { Send, MessageSquare, Mic, Square, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -25,9 +25,8 @@ export default function ChatPage() {
   const getMediaUrl = (path) => {
     if (!path) return null
     if (path.startsWith('http')) return path
-    const base = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/\/api$/, '') : ''
     const formattedPath = path.startsWith('/') ? path : `/${path.replace(/\\/g, '/')}`
-    return `${base}${formattedPath}`
+    return `${API_BASE_URL}${formattedPath}`
   }
 
   useEffect(() => {

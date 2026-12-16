@@ -11,16 +11,27 @@ node_modules/
 /client/dist/
 /client/build/
 /server/dist/
-/client/.env
 
 # ========================
 # Environment variables — NEVER commit secrets!
 # ========================
+.env
+.env.local
+.env.*.local
+client/.env
+client/.env.local
+client/.env.development
+client/.env.production
+client/.env.test
+client/.env.*.local
+!client/.env.example
 server/.env
 server/.env.local
 server/.env.development
 server/.env.production
 server/.env.test
+server/.env.*.local
+!server/.env.example
 
 # ========================
 # Logs

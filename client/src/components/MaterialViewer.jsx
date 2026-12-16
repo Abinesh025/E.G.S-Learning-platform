@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { renderAsync } from 'docx-preview'
 import toast from 'react-hot-toast'
-import api from '../services/api'
+import api, { API_BASE_URL } from '../services/api'
 
 // ── Type metadata for the header badge ───────────────────────────────────────
 const typeConfig = {
@@ -94,9 +94,7 @@ export default function MaterialViewer({ material, onClose }) {
   const getBackendUrl = (url) => {
     if (!url || url === 'undefined' || url.includes('/undefined')) return ''
     if (url.startsWith('http')) return url
-    let base = import.meta.env.VITE_API_URL || ''
-    if (base.endsWith('/api')) base = base.slice(0, -4)
-    return `${base}${url.startsWith('/') ? '' : '/'}${url}`
+    return `${API_BASE_URL}${url.startsWith('/') ? '' : '/'}${url}`
   }
   const fileUrlFull = getBackendUrl(fileUrl)
 
