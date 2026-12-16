@@ -38,6 +38,7 @@ const allowedOrigins = new Set([
   'https://127.0.0.1:5000',
   'https://egs-lms.vercel.app',
   'https://e-g-s-learning-platform-sigma.vercel.app',
+  'https://egs-demo-version-one.vercel.app',
 ])
 
 const corsOptions = {
