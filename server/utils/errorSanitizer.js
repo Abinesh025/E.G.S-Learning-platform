@@ -69,7 +69,7 @@ function sanitizeErrorMessage(err, defaultFallback = 'An unexpected error occurr
   const raw = typeof err === 'string' ? err : err.message || String(err);
 
   // 1. Database Connection & Timeout Errors
-  if (/econnrefused|ehostunreach|etimedout|connection lost|connection timeout|request failed to complete/i.test(raw)) {
+  if (/econnrefused|ehostunreach|etimedout|connection lost|connection timeout|login timeout|could not open a connection|tcp provider|named pipes provider|sql server authentication|windows integrated authentication|request failed to complete/i.test(raw)) {
     return 'Unable to connect to the database service. Please check your network or try again shortly.';
   }
 
