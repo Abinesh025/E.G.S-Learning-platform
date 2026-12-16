@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { STORAGE_KEYS, AUTH_ENDPOINTS } from '../common'
 
-const PRODUCTION_API_URL = 'https://e-g-s-learning-platform-5.onrender.com'
+const PRODUCTION_API_URL = 'https://e-g-s-learning-platform-6.onrender.com'
 
 export const API_BASE_URL = (
   import.meta.env.VITE_API_URL ||
