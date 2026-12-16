@@ -26,7 +26,9 @@ const app = express()
 // 🌐 CORS
 app.use(
   cors({
-    origin: [process.env.CLIENT_URL, 'http://localhost:5000', 'https://127.0.0.1:5000',"https://egs-lms.vercel.app",],
+    origin: [process.env.CLIENT_URL, 'http://localhost:5000', 'https://127.0.0.1:5000',"https://egs-lms.vercel.app",
+      "https://e-g-s-learning-platform-sigma.vercel.app/"
+    ],
     credentials: true,
   })
 )
