@@ -132,15 +132,12 @@ exports.uploadMaterial = async (req, res) => {
       staffName,
     })
 
-    // Find students in department to send notifications
-    const students = await userRepository.getAllUsers({
+    // Find only students in the target department (and semester if provided)
+    const filteredStudents = await userRepository.getAllUsers({
       role: 'student',
       department,
+      semester: parsedSemester || undefined,
     })
-
-    const filteredStudents = parsedSemester
-      ? students.filter((s) => s.semester === parsedSemester || s.Semester === parsedSemester)
-      : students
 
     const notificationMessage = `New material uploaded by ${staffName}: ${title}`
 

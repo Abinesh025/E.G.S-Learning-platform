@@ -1,4 +1,8 @@
 const { getPool, sql } = require('../config/db')
+const TTLCache = require('../utils/cache')
+
+const CACHE_TTL_MS = 5 * 60 * 1000 // 5 minutes
+const deptCache = new TTLCache({ defaultTtlMs: CACHE_TTL_MS, maxEntries: 4 })
 
 const formatDepartment = (row) => {
   if (!row) return null
@@ -24,76 +28,91 @@ const formatDepartment = (row) => {
   }
 }
 
+/**
+ * Loads all departments once and indexes them in O(1) Maps (byId, byName, byCode).
+ */
+async function loadDepartmentIndex(forceRefresh = false) {
+  if (forceRefresh) {
+    deptCache.delete('departments_index')
+  }
+
+  return deptCache.getOrLoad('departments_index', async () => {
+    const pool = await getPool()
+    const result = await pool.request().query(`
+      SELECT DepartmentId, DepartmentName, DepartmentCode, PrefixCode, CreatedAt, UpdatedAt
+      FROM Departments
+      ORDER BY DepartmentName ASC
+    `)
+
+    const list = []
+    const byId = new Map()
+    const byName = new Map()
+    const byCode = new Map()
+
+    for (const row of result.recordset) {
+      const formatted = formatDepartment(row)
+      list.push(formatted)
+      byId.set(Number(row.DepartmentId), formatted)
+      if (row.DepartmentName) {
+        byName.set(row.DepartmentName.trim().toLowerCase(), formatted)
+      }
+      if (row.DepartmentCode) {
+        byCode.set(row.DepartmentCode.trim().toUpperCase(), formatted)
+      }
+      if (row.PrefixCode) {
+        byCode.set(row.PrefixCode.trim().toUpperCase(), formatted)
+      }
+    }
+
+    return { list, byId, byName, byCode }
+  })
+}
+
+exports.invalidateDepartmentCache = () => {
+  deptCache.clear()
+}
+
 exports.getAllDepartments = async () => {
-  const pool = await getPool()
-  const result = await pool.request().query(`
-    SELECT * FROM Departments ORDER BY DepartmentName ASC
-  `)
-  return result.recordset.map(formatDepartment)
+  const index = await loadDepartmentIndex()
+  return index.list
 }
 
 exports.getDepartmentById = async (departmentId) => {
   if (!departmentId) return null
-  const pool = await getPool()
-  const result = await pool.request()
-    .input('DepartmentId', sql.Int, departmentId)
-    .query(`SELECT * FROM Departments WHERE DepartmentId = @DepartmentId`)
-  return formatDepartment(result.recordset[0])
+  const index = await loadDepartmentIndex()
+  return index.byId.get(Number(departmentId)) || null
 }
 
 exports.getDepartmentByName = async (departmentName) => {
   if (!departmentName) return null
-  const pool = await getPool()
-  const result = await pool.request()
-    .input('DepartmentName', sql.NVarChar(100), departmentName.trim())
-    .query(`SELECT * FROM Departments WHERE LOWER(DepartmentName) = LOWER(@DepartmentName)`)
-  return formatDepartment(result.recordset[0])
+  const index = await loadDepartmentIndex()
+  return index.byName.get(departmentName.trim().toLowerCase()) || null
 }
 
 exports.getDepartmentByCode = async (code) => {
   if (!code) return null
-  const pool = await getPool()
-  const result = await pool.request()
-    .input('Code', sql.VarChar(10), code.trim().toUpperCase())
-    .query(`
-      SELECT * FROM Departments 
-      WHERE UPPER(DepartmentCode) = @Code OR UPPER(PrefixCode) = @Code
-    `)
-  return formatDepartment(result.recordset[0])
+  const index = await loadDepartmentIndex()
+  return index.byCode.get(code.trim().toUpperCase()) || null
 }
 
 /**
  * Generates the next sequential unique student ID for a given department.
- * E.g., for Computer Science and Engineering (Prefix 'CSR'):
- * CSR001, CSR002, CSR003, etc.
- *
- * @param {number|string} departmentId
- * @param {sql.Request|null} [customRequest] - Optional request in an active transaction
- * @returns {Promise<{ studentUniqueId: string, prefix: string, sequenceNumber: number }>}
  */
 exports.generateStudentUniqueId = async (departmentId, customRequest = null) => {
-  let pool
-  let request = customRequest
-  if (!request) {
-    pool = await getPool()
-    request = pool.request()
-  }
-
-  // 1. Get Department details
-  const deptResult = await request
-    .input('DeptIdForGen', sql.Int, Number(departmentId))
-    .query(`SELECT DepartmentId, DepartmentName, PrefixCode FROM Departments WHERE DepartmentId = @DeptIdForGen`)
-
-  if (deptResult.recordset.length === 0) {
+  const dept = await exports.getDepartmentById(departmentId)
+  if (!dept) {
     throw new Error(`Department with ID ${departmentId} does not exist`)
   }
 
-  const dept = deptResult.recordset[0]
+  let request = customRequest
+  if (!request) {
+    const pool = await getPool()
+    request = pool.request()
+  }
+
   const prefix = (dept.PrefixCode || 'STU').trim().toUpperCase()
 
-  // 2. Query maximum sequence currently assigned for this prefix in Students(StudentId)
-  const seqReq = customRequest || pool.request()
-  const seqResult = await seqReq
+  const seqResult = await request
     .input('PrefixPattern', sql.VarChar(15), `${prefix}%`)
     .input('PrefixLen', sql.Int, prefix.length)
     .query(`
@@ -103,7 +122,7 @@ exports.generateStudentUniqueId = async (departmentId, customRequest = null) => 
         AND ISNUMERIC(SUBSTRING(StudentId, @PrefixLen + 1, 10)) = 1
     `)
 
-  const currentMax = seqResult.recordset[0].MaxSeq || 0
+  const currentMax = seqResult.recordset[0]?.MaxSeq || 0
   const nextSeq = currentMax + 1
   const studentId = `${prefix}${String(nextSeq).padStart(3, '0')}`
 

@@ -58,9 +58,9 @@ const config = {
     requestTimeout: 60000,
   },
   pool: {
-    max: 15,
-    min: 0,
-    idleTimeoutMillis: 30000,
+    max: 20,
+    min: process.env.NODE_ENV === 'production' ? 2 : 0,
+    idleTimeoutMillis: 60000,
   },
 }
 

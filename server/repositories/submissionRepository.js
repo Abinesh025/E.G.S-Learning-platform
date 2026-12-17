@@ -112,19 +112,24 @@ exports.createSubmissionAndResult = async ({
       `)
     const createdSubmission = subResult.recordset[0]
 
-    // 3. Insert StudentAnswers
-    for (const ans of studentAnswerMappings) {
-      if (ans.questionId) {
-        const ansReq = new sql.Request(transaction)
-        await ansReq
-          .input('ResultId', sql.Int, createdResult.ResultId)
-          .input('QuestionId', sql.Int, ans.questionId)
-          .input('SelectedOptionId', sql.Int, ans.selectedOptionId || null)
-          .query(`
-            INSERT INTO StudentAnswers (ResultId, QuestionId, SelectedOptionId)
-            VALUES (@ResultId, @QuestionId, @SelectedOptionId)
-          `)
+    // 3. Batch-insert StudentAnswers in chunks (2 params/row -> up to 800 rows per query)
+    const validAnswers = studentAnswerMappings.filter((ans) => ans.questionId)
+    const ANS_CHUNK = 800
+    for (let start = 0; start < validAnswers.length; start += ANS_CHUNK) {
+      const slice = validAnswers.slice(start, start + ANS_CHUNK)
+      const ansReq = new sql.Request(transaction).input('ResultId', sql.Int, createdResult.ResultId)
+      const valueTuples = []
+
+      for (let i = 0; i < slice.length; i++) {
+        ansReq.input(`qid${i}`, sql.Int, slice[i].questionId)
+        ansReq.input(`oid${i}`, sql.Int, slice[i].selectedOptionId || null)
+        valueTuples.push(`(@ResultId, @qid${i}, @oid${i})`)
       }
+
+      await ansReq.query(`
+        INSERT INTO StudentAnswers (ResultId, QuestionId, SelectedOptionId)
+        VALUES ${valueTuples.join(', ')}
+      `)
     }
 
     await transaction.commit()

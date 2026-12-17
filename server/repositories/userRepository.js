@@ -1,7 +1,23 @@
 const { getPool, sql } = require('../config/db')
 const departmentRepository = require('./departmentRepository')
 const yearRepository = require('./yearRepository')
-const { ROLES, STATUS, MIGRATED_STATUS } = require('../common')
+const { ROLES } = require('../common')
+const TTLCache = require('../utils/cache')
+
+// Short-TTL user cache keyed by `${role || 'any'}:${idStr}` for O(1) auth middleware lookups
+const userByIdCache = new TTLCache({ defaultTtlMs: 30 * 1000, maxEntries: 1500 })
+
+const invalidateUserCache = (userId = null) => {
+  if (!userId) {
+    userByIdCache.clear()
+    return
+  }
+  const idStr = String(userId).trim()
+  userByIdCache.delete(`any:${idStr}`)
+  userByIdCache.delete(`${ROLES.STUDENT}:${idStr}`)
+  userByIdCache.delete(`${ROLES.STAFF}:${idStr}`)
+  userByIdCache.delete(`${ROLES.ADMIN}:${idStr}`)
+}
 
 // Helper to format user row with both lowercase and PascalCase properties for 100% frontend & backend compatibility
 const formatUser = (row) => {
@@ -27,7 +43,6 @@ const formatUser = (row) => {
 
   return {
     ...row,
-    // Core user identity (compatible with _id, id, and legacy UserId references)
     _id: id,
     id,
     UserId: id,
@@ -47,7 +62,6 @@ const formatUser = (row) => {
     isMigrated: (row.IsMigrated === true || row.IsMigrated === 1 || row.IsMigrated === '1') ? 1 : 0,
     IsMigrated: (row.IsMigrated === true || row.IsMigrated === 1 || row.IsMigrated === '1') ? 1 : 0,
 
-    // OTP security fields
     otpHash: row.OtpHash || null,
     OtpHash: row.OtpHash || null,
     otpExpiresAt: row.OtpExpiresAt || null,
@@ -57,13 +71,11 @@ const formatUser = (row) => {
     otpVerified: Boolean(row.OtpVerified),
     OtpVerified: Boolean(row.OtpVerified),
 
-    // Timestamps
     createdAt: row.CreatedAt,
     CreatedAt: row.CreatedAt,
     updatedAt: row.UpdatedAt,
     UpdatedAt: row.UpdatedAt,
 
-    // Role-specific identifiers
     studentId: studentId || null,
     StudentId: studentId || null,
     staffId: row.StaffId || null,
@@ -71,12 +83,10 @@ const formatUser = (row) => {
     adminId: row.AdminId || null,
     AdminId: row.AdminId || null,
 
-    // Student / Staff details
     regnum,
     Regnum: regnum,
     registerNumber: regnum,
 
-    // Student Unique ID aliases for backwards compatibility (all point to StudentId e.g. CSR001, BSR001)
     studentRefId: studentId,
     StudentRefId: studentId,
     studentUniqueId: studentId,
@@ -86,7 +96,6 @@ const formatUser = (row) => {
     studentCode: studentId,
     StudentCode: studentId,
 
-    // Department details
     deptId: departmentId,
     DeptId: departmentId,
     department: departmentName,
@@ -100,7 +109,6 @@ const formatUser = (row) => {
     prefixCode: row.PrefixCode || '',
     PrefixCode: row.PrefixCode || '',
 
-    // Academic & Year details
     yearId,
     YearId: yearId,
     yearName,
@@ -114,64 +122,70 @@ const formatUser = (row) => {
     semester,
     Semester: semester,
 
-    // Staff details
     designation: row.Designation || (row.Role === ROLES.STAFF ? 'Staff' : ''),
     Designation: row.Designation || (row.Role === ROLES.STAFF ? 'Staff' : ''),
 
-    // Admin details
     adminLevel: row.AdminLevel || (row.Role === ROLES.ADMIN ? 'superadmin' : ''),
     AdminLevel: row.AdminLevel || (row.Role === ROLES.ADMIN ? 'superadmin' : ''),
   }
 }
 
-// Unified query directly reading from independent entity tables (Students, Staff, Admins)
+const STUDENT_SELECT_SQL = `
+  SELECT 
+    s.StudentId AS Id, s.StudentId, NULL AS StaffId, NULL AS AdminId,
+    s.Name, s.Email, s.Password, 'student' AS Role, '' AS Avatar, s.Phone, s.IsActive,
+    s.IsMigrated,
+    NULL AS OtpHash, NULL AS OtpExpiresAt, NULL AS OtpPurpose, 0 AS OtpVerified, s.CreatedAt, s.UpdatedAt,
+    s.Regnum AS StudentRegnum, s.Batch AS StudentBatch,
+    s.Semester AS StudentSemester, s.DepartmentId AS StudentDeptId,
+    s.YearId, y.YearName, y.YearCode, y.YearNumber,
+    NULL AS StaffRegnum, NULL AS Designation, NULL AS StaffDeptId,
+    NULL AS AdminLevel,
+    d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode
+  FROM Students s
+  LEFT JOIN Years y ON s.YearId = y.YearId
+  LEFT JOIN Departments d ON s.DepartmentId = d.DepartmentId
+`
+
+const STAFF_SELECT_SQL = `
+  SELECT 
+    CAST(st.StaffId AS NVARCHAR(50)) AS Id, NULL AS StudentId, st.StaffId, NULL AS AdminId,
+    st.Name, st.Email, st.Password, 'staff' AS Role, st.Avatar, st.Phone, st.IsActive,
+    0 AS IsMigrated,
+    st.OtpHash, st.OtpExpiresAt, st.OtpPurpose, st.OtpVerified, st.CreatedAt, st.UpdatedAt,
+    NULL AS StudentRegnum, NULL AS StudentBatch,
+    NULL AS StudentSemester, NULL AS StudentDeptId,
+    NULL AS YearId, NULL AS YearName, NULL AS YearCode, NULL AS YearNumber,
+    st.Regnum AS StaffRegnum, st.Designation, st.DepartmentId AS StaffDeptId,
+    NULL AS AdminLevel,
+    d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode
+  FROM Staff st
+  LEFT JOIN Departments d ON st.DepartmentId = d.DepartmentId
+`
+
+const ADMIN_SELECT_SQL = `
+  SELECT 
+    CAST(a.AdminId AS NVARCHAR(50)) AS Id, NULL AS StudentId, NULL AS StaffId, a.AdminId,
+    a.Name, a.Email, a.Password, 'admin' AS Role, a.Avatar, a.Phone, a.IsActive,
+    0 AS IsMigrated,
+    NULL AS OtpHash, NULL AS OtpExpiresAt, NULL AS OtpPurpose, 0 AS OtpVerified, a.CreatedAt, a.UpdatedAt,
+    NULL AS StudentRegnum, NULL AS StudentBatch,
+    NULL AS StudentSemester, NULL AS StudentDeptId,
+    NULL AS YearId, NULL AS YearName, NULL AS YearCode, NULL AS YearNumber,
+    NULL AS StaffRegnum, NULL AS Designation, NULL AS StaffDeptId,
+    a.AdminLevel,
+    NULL AS DepartmentId, NULL AS DepartmentName, NULL AS DepartmentCode, NULL AS PrefixCode
+  FROM Admins a
+`
+
+// Unified query used only when role filter is omitted
 const UNIFIED_ACCOUNTS_CTE = `
   WITH UnifiedAccounts AS (
-    SELECT 
-      s.StudentId AS Id, s.StudentId, NULL AS StaffId, NULL AS AdminId,
-      s.Name, s.Email, s.Password, 'student' AS Role, '' AS Avatar, s.Phone, s.IsActive,
-      s.IsMigrated,
-      NULL AS OtpHash, NULL AS OtpExpiresAt, NULL AS OtpPurpose, 0 AS OtpVerified, s.CreatedAt, s.UpdatedAt,
-      s.Regnum AS StudentRegnum, s.Batch AS StudentBatch,
-      s.Semester AS StudentSemester, s.DepartmentId AS StudentDeptId,
-      s.YearId, y.YearName, y.YearCode, y.YearNumber,
-      NULL AS StaffRegnum, NULL AS Designation, NULL AS StaffDeptId,
-      NULL AS AdminLevel,
-      d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode
-    FROM Students s
-    LEFT JOIN Years y ON s.YearId = y.YearId
-    LEFT JOIN Departments d ON s.DepartmentId = d.DepartmentId
-
+    ${STUDENT_SELECT_SQL}
     UNION ALL
-
-    SELECT 
-      CAST(st.StaffId AS NVARCHAR(50)) AS Id, NULL AS StudentId, st.StaffId, NULL AS AdminId,
-      st.Name, st.Email, st.Password, 'staff' AS Role, st.Avatar, st.Phone, st.IsActive,
-      0 AS IsMigrated,
-      st.OtpHash, st.OtpExpiresAt, st.OtpPurpose, st.OtpVerified, st.CreatedAt, st.UpdatedAt,
-      NULL AS StudentRegnum, NULL AS StudentBatch,
-      NULL AS StudentSemester, NULL AS StudentDeptId,
-      NULL AS YearId, NULL AS YearName, NULL AS YearCode, NULL AS YearNumber,
-      st.Regnum AS StaffRegnum, st.Designation, st.DepartmentId AS StaffDeptId,
-      NULL AS AdminLevel,
-      d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode
-    FROM Staff st
-    LEFT JOIN Departments d ON st.DepartmentId = d.DepartmentId
-
+    ${STAFF_SELECT_SQL}
     UNION ALL
-
-    SELECT 
-      CAST(a.AdminId AS NVARCHAR(50)) AS Id, NULL AS StudentId, NULL AS StaffId, a.AdminId,
-      a.Name, a.Email, a.Password, 'admin' AS Role, a.Avatar, a.Phone, a.IsActive,
-      0 AS IsMigrated,
-      NULL AS OtpHash, NULL AS OtpExpiresAt, NULL AS OtpPurpose, 0 AS OtpVerified, a.CreatedAt, a.UpdatedAt,
-      NULL AS StudentRegnum, NULL AS StudentBatch,
-      NULL AS StudentSemester, NULL AS StudentDeptId,
-      NULL AS YearId, NULL AS YearName, NULL AS YearCode, NULL AS YearNumber,
-      NULL AS StaffRegnum, NULL AS Designation, NULL AS StaffDeptId,
-      a.AdminLevel,
-      NULL AS DepartmentId, NULL AS DepartmentName, NULL AS DepartmentCode, NULL AS PrefixCode
-    FROM Admins a
+    ${ADMIN_SELECT_SQL}
   )
 `
 
@@ -199,24 +213,32 @@ exports.createUser = async ({
   try {
     const userRole = (role || ROLES.STUDENT).toLowerCase()
 
-    // 1. Resolve Department if needed
+    // 1. Resolve Department from O(1) Map cache first
     let resolvedDeptId = departmentId ? Number(departmentId) : null
+    let cachedDept = resolvedDeptId ? await departmentRepository.getDepartmentById(resolvedDeptId) : null
+
     if (!resolvedDeptId && department) {
-      const deptReq = new sql.Request(transaction)
-      const deptResult = await deptReq
-        .input('DeptName', sql.NVarChar(100), department.trim())
-        .query(`SELECT DepartmentId FROM Departments WHERE LOWER(DepartmentName) = LOWER(@DeptName)`)
-      if (deptResult.recordset.length > 0) {
-        resolvedDeptId = deptResult.recordset[0].DepartmentId
+      cachedDept =
+        (await departmentRepository.getDepartmentByName(department)) ||
+        (await departmentRepository.getDepartmentByCode(department))
+      if (cachedDept) {
+        resolvedDeptId = cachedDept.DepartmentId
+      } else {
+        const deptReq = new sql.Request(transaction)
+        const deptResult = await deptReq
+          .input('DeptName', sql.NVarChar(100), department.trim())
+          .query(`SELECT DepartmentId FROM Departments WHERE LOWER(DepartmentName) = LOWER(@DeptName)`)
+        if (deptResult.recordset.length > 0) {
+          resolvedDeptId = deptResult.recordset[0].DepartmentId
+        }
       }
     }
 
-    // Fallback department for students if none matched
     if (!resolvedDeptId && userRole === ROLES.STUDENT) {
-      const defaultDeptReq = new sql.Request(transaction)
-      const defaultDeptResult = await defaultDeptReq.query(`SELECT TOP 1 DepartmentId FROM Departments ORDER BY DepartmentId ASC`)
-      if (defaultDeptResult.recordset.length > 0) {
-        resolvedDeptId = defaultDeptResult.recordset[0].DepartmentId
+      const allDepts = await departmentRepository.getAllDepartments()
+      if (allDepts.length > 0) {
+        cachedDept = allDepts[0]
+        resolvedDeptId = cachedDept.DepartmentId
       }
     }
 
@@ -224,13 +246,7 @@ exports.createUser = async ({
 
     // 2. Insert Directly into Standalone Entity Tables
     if (userRole === ROLES.STUDENT) {
-      // Generate StudentId based on the Department's PrefixCode (e.g. CSR001, ADR001, BSR001)
-      const genReq = new sql.Request(transaction)
-      const deptInfoResult = await genReq
-        .input('GenDeptId', sql.Int, resolvedDeptId)
-        .query(`SELECT PrefixCode FROM Departments WHERE DepartmentId = @GenDeptId`)
-
-      const prefix = deptInfoResult.recordset[0]?.PrefixCode || 'CSR'
+      const prefix = cachedDept?.PrefixCode || 'CSR'
 
       const seqReq = new sql.Request(transaction)
       const seqResult = await seqReq
@@ -245,10 +261,9 @@ exports.createUser = async ({
 
       const nextSeq = (seqResult.recordset[0]?.MaxSeq || 0) + 1
       const studentId = `${prefix}${String(nextSeq).padStart(3, '0')}`
-
       const normalizedRegnum = (regnum && regnum.trim()) || `REG-${Date.now()}`
 
-      // Resolve Year ID
+      // O(1) Year ID resolution from cached Year index
       let resolvedYearId = null
       if (yearId !== undefined && yearId !== null) {
         resolvedYearId = await yearRepository.resolveYearId(yearId)
@@ -330,8 +345,8 @@ exports.createUser = async ({
     }
 
     await transaction.commit()
+    invalidateUserCache(createdId)
 
-    // Retrieve and return fully hydrated user
     return await exports.findUserById(createdId, userRole)
   } catch (error) {
     await transaction.rollback()
@@ -339,25 +354,44 @@ exports.createUser = async ({
   }
 }
 
+/**
+ * Queries Students, Staff, and Admins in parallel using SARGable UNIQUE index seeks.
+ */
 exports.findUserByEmail = async (email) => {
   if (!email) return null
+  const normalizedEmail = email.trim().toLowerCase()
   const pool = await getPool()
-  const result = await pool.request()
-    .input('Email', sql.NVarChar(255), email.trim().toLowerCase())
-    .query(`
-      ${UNIFIED_ACCOUNTS_CTE}
-      SELECT * FROM UnifiedAccounts
-      WHERE LOWER(Email) = @Email
-    `)
-  return formatUser(result.recordset[0])
+
+  const [studentRes, staffRes, adminRes] = await Promise.all([
+    pool.request()
+      .input('Email', sql.NVarChar(255), normalizedEmail)
+      .query(`${STUDENT_SELECT_SQL} WHERE s.Email = @Email`),
+    pool.request()
+      .input('Email', sql.NVarChar(255), normalizedEmail)
+      .query(`${STAFF_SELECT_SQL} WHERE st.Email = @Email`),
+    pool.request()
+      .input('Email', sql.NVarChar(255), normalizedEmail)
+      .query(`${ADMIN_SELECT_SQL} WHERE a.Email = @Email`),
+  ])
+
+  const row =
+    staffRes.recordset[0] ||
+    studentRes.recordset[0] ||
+    adminRes.recordset[0] ||
+    null
+
+  return formatUser(row)
 }
 
+/**
+ * O(1) cached user lookup by ID + role-targeted single-table query on cache miss.
+ */
 exports.findUserById = async (userId, role = null) => {
   if (userId === undefined || userId === null || userId === '') return null
-  const pool = await getPool()
   const idStr = String(userId).trim()
+  const normalizedRole = role ? String(role).trim().toLowerCase() : null
 
-  if ((idStr === '0' || idStr === '000000000000000000000000') && (!role || role.toLowerCase() === ROLES.ADMIN)) {
+  if ((idStr === '0' || idStr === '000000000000000000000000') && (!normalizedRole || normalizedRole === ROLES.ADMIN)) {
     return {
       _id: '0',
       id: '0',
@@ -374,35 +408,70 @@ exports.findUserById = async (userId, role = null) => {
     }
   }
 
-  const req = pool.request().input('Id', sql.NVarChar(50), idStr)
-  let query = `
-    ${UNIFIED_ACCOUNTS_CTE}
-    SELECT * FROM UnifiedAccounts
-    WHERE Id = @Id
-  `
-  if (role) {
-    req.input('Role', sql.VarChar(10), role.toLowerCase())
-    query += ` AND Role = @Role`
-  }
+  const cacheKey = `${normalizedRole || 'any'}:${idStr}`
+  return userByIdCache.getOrLoad(cacheKey, async () => {
+    const pool = await getPool()
 
-  const result = await req.query(query)
-  return formatUser(result.recordset[0])
+    if (normalizedRole === ROLES.STUDENT) {
+      const result = await pool.request()
+        .input('Id', sql.NVarChar(50), idStr)
+        .query(`${STUDENT_SELECT_SQL} WHERE s.StudentId = @Id`)
+      return formatUser(result.recordset[0])
+    }
+
+    if (normalizedRole === ROLES.STAFF) {
+      const numId = Number(idStr)
+      if (!Number.isInteger(numId) || numId <= 0) return null
+      const result = await pool.request()
+        .input('Id', sql.Int, numId)
+        .query(`${STAFF_SELECT_SQL} WHERE st.StaffId = @Id`)
+      return formatUser(result.recordset[0])
+    }
+
+    if (normalizedRole === ROLES.ADMIN) {
+      const numId = Number(idStr)
+      if (!Number.isInteger(numId) || numId <= 0) return null
+      const result = await pool.request()
+        .input('Id', sql.Int, numId)
+        .query(`${ADMIN_SELECT_SQL} WHERE a.AdminId = @Id`)
+      return formatUser(result.recordset[0])
+    }
+
+    // Role unknown: query applicable entity tables in parallel using PK seeks
+    const isNumeric = /^\d+$/.test(idStr)
+    if (!isNumeric) {
+      const studentRes = await pool.request()
+        .input('Id', sql.NVarChar(50), idStr)
+        .query(`${STUDENT_SELECT_SQL} WHERE s.StudentId = @Id`)
+      return formatUser(studentRes.recordset[0])
+    }
+
+    const numId = Number(idStr)
+    const [studentRes, staffRes, adminRes] = await Promise.all([
+      pool.request().input('Id', sql.NVarChar(50), idStr).query(`${STUDENT_SELECT_SQL} WHERE s.StudentId = @Id`),
+      pool.request().input('Id', sql.Int, numId).query(`${STAFF_SELECT_SQL} WHERE st.StaffId = @Id`),
+      pool.request().input('Id', sql.Int, numId).query(`${ADMIN_SELECT_SQL} WHERE a.AdminId = @Id`),
+    ])
+
+    return formatUser(studentRes.recordset[0] || staffRes.recordset[0] || adminRes.recordset[0])
+  })
 }
 
 exports.findUserByRegnum = async (regnum) => {
   if (!regnum) return null
   const normalized = regnum.trim().toUpperCase()
   const pool = await getPool()
-  const result = await pool.request()
-    .input('Regnum', sql.NVarChar(50), normalized)
-    .query(`
-      ${UNIFIED_ACCOUNTS_CTE}
-      SELECT * FROM UnifiedAccounts
-      WHERE UPPER(StudentRegnum) = @Regnum 
-         OR UPPER(StaffRegnum) = @Regnum
-         OR UPPER(Id) = @Regnum
-    `)
-  return formatUser(result.recordset[0])
+
+  const [studentRes, staffRes] = await Promise.all([
+    pool.request()
+      .input('Regnum', sql.NVarChar(50), normalized)
+      .query(`${STUDENT_SELECT_SQL} WHERE s.Regnum = @Regnum OR s.StudentId = @Regnum`),
+    pool.request()
+      .input('Regnum', sql.NVarChar(50), normalized)
+      .query(`${STAFF_SELECT_SQL} WHERE st.Regnum = @Regnum`),
+  ])
+
+  return formatUser(studentRes.recordset[0] || staffRes.recordset[0])
 }
 
 exports.findStudentByUniqueId = async (studentUniqueId) => {
@@ -411,12 +480,7 @@ exports.findStudentByUniqueId = async (studentUniqueId) => {
   const pool = await getPool()
   const result = await pool.request()
     .input('UniqueId', sql.NVarChar(50), normalized)
-    .query(`
-      ${UNIFIED_ACCOUNTS_CTE}
-      SELECT * FROM UnifiedAccounts
-      WHERE Role = 'student'
-        AND (UPPER(Id) = @UniqueId OR UPPER(StudentRegnum) = @UniqueId)
-    `)
+    .query(`${STUDENT_SELECT_SQL} WHERE s.StudentId = @UniqueId OR s.Regnum = @UniqueId`)
   return formatUser(result.recordset[0])
 }
 
@@ -428,7 +492,6 @@ exports.updateUser = async (userId, fields, role = null) => {
   const pool = await getPool()
   const idStr = String(userId).trim()
 
-  // 1. Resolve role if not passed
   let resolvedRole = role ? role.toLowerCase() : null
   if (!resolvedRole) {
     const existing = await exports.findUserById(idStr)
@@ -436,14 +499,13 @@ exports.updateUser = async (userId, fields, role = null) => {
     resolvedRole = existing.Role || existing.role
   }
 
-  // Resolve Department if updated
   let resolvedDeptId = fields.departmentId ? Number(fields.departmentId) : undefined
   if (resolvedDeptId === undefined && fields.department) {
-    const deptRes = await pool.request()
-      .input('DeptName', sql.NVarChar(100), fields.department.trim())
-      .query(`SELECT DepartmentId FROM Departments WHERE LOWER(DepartmentName) = LOWER(@DeptName)`)
-    if (deptRes.recordset.length > 0) {
-      resolvedDeptId = deptRes.recordset[0].DepartmentId
+    const dept =
+      (await departmentRepository.getDepartmentByName(fields.department)) ||
+      (await departmentRepository.getDepartmentByCode(fields.department))
+    if (dept) {
+      resolvedDeptId = dept.DepartmentId
     }
   }
 
@@ -597,6 +659,7 @@ exports.updateUser = async (userId, fields, role = null) => {
     }
   }
 
+  invalidateUserCache(idStr)
   return await exports.findUserById(idStr, resolvedRole)
 }
 
@@ -611,10 +674,7 @@ exports.updateOtp = async (userId, { otpHash, otpExpiresAt, otpPurpose, otpVerif
     resolvedRole = existing.Role || existing.role
   }
 
-  if (resolvedRole === ROLES.STUDENT) {
-    // OTP functionality for students removed per schema requirements; return student
-    return await exports.findUserById(idStr, resolvedRole)
-  } else if (resolvedRole === ROLES.STAFF) {
+  if (resolvedRole === ROLES.STAFF) {
     await pool.request()
       .input('Id', sql.Int, Number(idStr))
       .input('OtpHash', sql.NVarChar(255), otpHash || null)
@@ -632,20 +692,174 @@ exports.updateOtp = async (userId, { otpHash, otpExpiresAt, otpPurpose, otpVerif
       `)
   }
 
+  invalidateUserCache(idStr)
   return await exports.findUserById(idStr, resolvedRole)
 }
 
-exports.getAllUsers = async ({ role, department, departmentId, yearId, year, search, isActive, page, limit } = {}) => {
+/**
+ * Role-targeted table queries instead of scanning a 3-way UNION ALL CTE.
+ */
+exports.getAllUsers = async ({ role, department, departmentId, yearId, year, semester, search, isActive, page, limit } = {}) => {
   const pool = await getPool()
   const request = pool.request()
   const conditions = []
+  const normalizedRole = role ? role.toLowerCase() : null
 
-  if (role) {
-    request.input('Role', sql.VarChar(10), role.toLowerCase())
+  // Resolve department name via cached O(1) Map so SQL uses indexed DepartmentId seek
+  let resolvedDeptId = departmentId ? Number(departmentId) : null
+  if (!resolvedDeptId && department) {
+    const cachedDept =
+      (await departmentRepository.getDepartmentByName(department)) ||
+      (await departmentRepository.getDepartmentByCode(department))
+    if (cachedDept) {
+      resolvedDeptId = cachedDept.DepartmentId
+    }
+  }
+
+  // Targeted single-table query for Student / Staff / Admin
+  if (normalizedRole === ROLES.STUDENT) {
+    if (resolvedDeptId) {
+      request.input('DeptId', sql.Int, resolvedDeptId)
+      conditions.push('s.DepartmentId = @DeptId')
+    } else if (department) {
+      request.input('Department', sql.NVarChar(100), department.trim())
+      conditions.push('LOWER(d.DepartmentName) = LOWER(@Department)')
+    }
+    if (yearId) {
+      request.input('YearId', sql.Int, Number(yearId))
+      conditions.push('s.YearId = @YearId')
+    } else if (year) {
+      request.input('YearParam', sql.NVarChar(50), `%${year}%`)
+      conditions.push('(y.YearName LIKE @YearParam OR y.YearCode LIKE @YearParam OR CAST(y.YearNumber AS VARCHAR) = @YearParam)')
+    }
+    if (semester) {
+      request.input('Semester', sql.TinyInt, Number(semester))
+      conditions.push('s.Semester = @Semester')
+    }
+    if (isActive !== undefined) {
+      request.input('IsActive', sql.Bit, isActive ? 1 : 0)
+      conditions.push('s.IsActive = @IsActive')
+    }
+    if (search) {
+      request.input('Search', sql.NVarChar(100), `%${search.trim()}%`)
+      conditions.push('(s.Name LIKE @Search OR s.Email LIKE @Search OR s.Regnum LIKE @Search OR s.StudentId LIKE @Search)')
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+
+    if (page !== undefined || limit !== undefined) {
+      const pageNum = Math.max(1, Number(page) || 1)
+      const limitNum = Math.max(1, Number(limit) || 50)
+      request.input('Offset', sql.Int, (pageNum - 1) * limitNum)
+      request.input('PageLimit', sql.Int, limitNum)
+
+      const result = await request.query(`
+        SELECT 
+          s.StudentId AS Id, s.StudentId, NULL AS StaffId, NULL AS AdminId,
+          s.Name, s.Email, s.Password, 'student' AS Role, '' AS Avatar, s.Phone, s.IsActive,
+          s.IsMigrated,
+          NULL AS OtpHash, NULL AS OtpExpiresAt, NULL AS OtpPurpose, 0 AS OtpVerified, s.CreatedAt, s.UpdatedAt,
+          s.Regnum AS StudentRegnum, s.Batch AS StudentBatch,
+          s.Semester AS StudentSemester, s.DepartmentId AS StudentDeptId,
+          s.YearId, y.YearName, y.YearCode, y.YearNumber,
+          NULL AS StaffRegnum, NULL AS Designation, NULL AS StaffDeptId,
+          NULL AS AdminLevel,
+          d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode,
+          COUNT(*) OVER() AS TotalRowsCount
+        FROM Students s
+        LEFT JOIN Years y ON s.YearId = y.YearId
+        LEFT JOIN Departments d ON s.DepartmentId = d.DepartmentId
+        ${whereClause}
+        ORDER BY s.CreatedAt DESC
+        OFFSET @Offset ROWS FETCH NEXT @PageLimit ROWS ONLY
+      `)
+      const totalCount = result.recordset.length > 0 ? result.recordset[0].TotalRowsCount : 0
+      return {
+        users: result.recordset.map(formatUser),
+        totalCount,
+        page: pageNum,
+        limit: limitNum,
+        totalPages: Math.ceil(totalCount / limitNum),
+      }
+    }
+
+    const result = await request.query(`
+      ${STUDENT_SELECT_SQL}
+      ${whereClause}
+      ORDER BY s.CreatedAt DESC
+    `)
+    return result.recordset.map(formatUser)
+  }
+
+  if (normalizedRole === ROLES.STAFF) {
+    if (resolvedDeptId) {
+      request.input('DeptId', sql.Int, resolvedDeptId)
+      conditions.push('st.DepartmentId = @DeptId')
+    } else if (department) {
+      request.input('Department', sql.NVarChar(100), department.trim())
+      conditions.push('LOWER(d.DepartmentName) = LOWER(@Department)')
+    }
+    if (isActive !== undefined) {
+      request.input('IsActive', sql.Bit, isActive ? 1 : 0)
+      conditions.push('st.IsActive = @IsActive')
+    }
+    if (search) {
+      request.input('Search', sql.NVarChar(100), `%${search.trim()}%`)
+      conditions.push('(st.Name LIKE @Search OR st.Email LIKE @Search OR st.Regnum LIKE @Search OR CAST(st.StaffId AS NVARCHAR(50)) LIKE @Search)')
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+
+    if (page !== undefined || limit !== undefined) {
+      const pageNum = Math.max(1, Number(page) || 1)
+      const limitNum = Math.max(1, Number(limit) || 50)
+      request.input('Offset', sql.Int, (pageNum - 1) * limitNum)
+      request.input('PageLimit', sql.Int, limitNum)
+
+      const result = await request.query(`
+        SELECT 
+          CAST(st.StaffId AS NVARCHAR(50)) AS Id, NULL AS StudentId, st.StaffId, NULL AS AdminId,
+          st.Name, st.Email, st.Password, 'staff' AS Role, st.Avatar, st.Phone, st.IsActive,
+          0 AS IsMigrated,
+          st.OtpHash, st.OtpExpiresAt, st.OtpPurpose, st.OtpVerified, st.CreatedAt, st.UpdatedAt,
+          NULL AS StudentRegnum, NULL AS StudentBatch,
+          NULL AS StudentSemester, NULL AS StudentDeptId,
+          NULL AS YearId, NULL AS YearName, NULL AS YearCode, NULL AS YearNumber,
+          st.Regnum AS StaffRegnum, st.Designation, st.DepartmentId AS StaffDeptId,
+          NULL AS AdminLevel,
+          d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode,
+          COUNT(*) OVER() AS TotalRowsCount
+        FROM Staff st
+        LEFT JOIN Departments d ON st.DepartmentId = d.DepartmentId
+        ${whereClause}
+        ORDER BY st.CreatedAt DESC
+        OFFSET @Offset ROWS FETCH NEXT @PageLimit ROWS ONLY
+      `)
+      const totalCount = result.recordset.length > 0 ? result.recordset[0].TotalRowsCount : 0
+      return {
+        users: result.recordset.map(formatUser),
+        totalCount,
+        page: pageNum,
+        limit: limitNum,
+        totalPages: Math.ceil(totalCount / limitNum),
+      }
+    }
+
+    const result = await request.query(`
+      ${STAFF_SELECT_SQL}
+      ${whereClause}
+      ORDER BY st.CreatedAt DESC
+    `)
+    return result.recordset.map(formatUser)
+  }
+
+  // Fallback unified path when role is 'admin' or unspecified
+  if (normalizedRole) {
+    request.input('Role', sql.VarChar(10), normalizedRole)
     conditions.push('Role = @Role')
   }
-  if (departmentId) {
-    request.input('DeptId', sql.Int, Number(departmentId))
+  if (resolvedDeptId) {
+    request.input('DeptId', sql.Int, resolvedDeptId)
     conditions.push('(DepartmentId = @DeptId OR StudentDeptId = @DeptId)')
   } else if (department) {
     request.input('Department', sql.NVarChar(100), department.trim())
@@ -678,9 +892,7 @@ exports.getAllUsers = async ({ role, department, departmentId, yearId, year, sea
   if (page !== undefined || limit !== undefined) {
     const pageNum = Math.max(1, Number(page) || 1)
     const limitNum = Math.max(1, Number(limit) || 50)
-    const offset = (pageNum - 1) * limitNum
-
-    request.input('Offset', sql.Int, offset)
+    request.input('Offset', sql.Int, (pageNum - 1) * limitNum)
     request.input('PageLimit', sql.Int, limitNum)
 
     const result = await request.query(`
@@ -737,7 +949,9 @@ exports.deleteUser = async (userId, role = null) => {
       .query(`DELETE FROM Admins WHERE AdminId = @Id`)
   }
 
+  invalidateUserCache(idStr)
   return result ? result.rowsAffected[0] > 0 : false
 }
 
+exports.invalidateUserCache = invalidateUserCache
 exports.formatUser = formatUser

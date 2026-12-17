@@ -1,4 +1,5 @@
 const userRepository = require('../repositories/userRepository')
+const departmentRepository = require('../repositories/departmentRepository')
 const materialRepository = require('../repositories/materialRepository')
 const testRepository = require('../repositories/testRepository')
 const submissionRepository = require('../repositories/submissionRepository')
@@ -15,69 +16,123 @@ const { validateName } = require('../utils/nameValidator')
 const { validatePassword } = require('../utils/passwordValidator')
 const { ROLES } = require('../common')
 const logger = require('../utils/logger')
+const TTLCache = require('../utils/cache')
 const fs = require('fs')
+
+const dashboardStatsCache = new TTLCache({ defaultTtlMs: 20 * 1000, maxEntries: 4 })
+const invalidateStatsCache = () => dashboardStatsCache.clear()
 
 // ─────────────────────────────────────────────
 // DASHBOARD STATS (GLOBAL & DEPARTMENT-WISE)
 // ─────────────────────────────────────────────
 exports.getDashboardStats = async (req, res) => {
   try {
-    const pool = await getPool()
+    const data = await dashboardStatsCache.getOrLoad('admin_dashboard_stats', async () => {
+      const pool = await getPool()
 
-    // 1. Overall Aggregated Totals
-    const qOverall = await pool.request().query(`
-      SELECT 
-        (SELECT COUNT(*) FROM Staff) AS totalStaff,
-        (SELECT COUNT(*) FROM Students) AS totalStudents,
-        (SELECT COUNT(*) FROM Materials) AS totalMaterials,
-        (SELECT COUNT(*) FROM Tests) AS totalTests,
-        (SELECT COUNT(*) FROM Results) AS totalResults
-    `)
-    const overall = qOverall.recordset[0] || {}
+      // Execute grouped aggregations & cached department lookup in parallel
+      const [
+        staffByDeptRes,
+        studentsByDeptRes,
+        materialsByDeptRes,
+        testsByDeptRes,
+        resultsCountRes,
+        allDepartments,
+      ] = await Promise.all([
+        pool.request().query(`SELECT DepartmentId, COUNT(*) AS cnt FROM Staff GROUP BY DepartmentId`),
+        pool.request().query(`SELECT DepartmentId, COUNT(*) AS cnt FROM Students GROUP BY DepartmentId`),
+        pool.request().query(`SELECT Department, COUNT(*) AS cnt FROM Materials GROUP BY Department`),
+        pool.request().query(`SELECT Department, COUNT(*) AS cnt FROM Tests GROUP BY Department`),
+        pool.request().query(`SELECT COUNT(*) AS cnt FROM Results`),
+        departmentRepository.getAllDepartments(),
+      ])
 
-    // 2. Department-Wise Breakdown for Staff and Students
-    const qDepts = await pool.request().query(`
-      SELECT 
-        d.DepartmentId AS departmentId,
-        d.DepartmentName AS departmentName,
-        d.DepartmentCode AS departmentCode,
-        d.PrefixCode AS prefixCode,
-        (SELECT COUNT(*) FROM Staff st WHERE st.DepartmentId = d.DepartmentId) AS staffCount,
-        (SELECT COUNT(*) FROM Students s WHERE s.DepartmentId = d.DepartmentId) AS studentCount,
-        (SELECT COUNT(*) FROM Materials m WHERE m.Department = d.DepartmentName OR m.Department = d.DepartmentCode) AS materialCount,
-        (SELECT COUNT(*) FROM Tests t WHERE t.Department = d.DepartmentName OR t.Department = d.DepartmentCode) AS testCount
-      FROM Departments d
-      ORDER BY d.DepartmentId ASC
-    `)
+      // Build O(1) lookup Maps for single-pass merge
+      const staffMap = new Map()
+      let totalStaff = 0
+      for (const row of staffByDeptRes.recordset) {
+        const cnt = Number(row.cnt) || 0
+        totalStaff += cnt
+        if (row.DepartmentId != null) {
+          staffMap.set(Number(row.DepartmentId), cnt)
+        }
+      }
 
-    const departments = (qDepts.recordset || []).map(dept => {
-      const staffCount = Number(dept.staffCount) || 0
-      const studentCount = Number(dept.studentCount) || 0
-      const materialCount = Number(dept.materialCount) || 0
-      const testCount = Number(dept.testCount) || 0
+      const studentMap = new Map()
+      let totalStudents = 0
+      for (const row of studentsByDeptRes.recordset) {
+        const cnt = Number(row.cnt) || 0
+        totalStudents += cnt
+        if (row.DepartmentId != null) {
+          studentMap.set(Number(row.DepartmentId), cnt)
+        }
+      }
+
+      const materialMap = new Map()
+      let totalMaterials = 0
+      for (const row of materialsByDeptRes.recordset) {
+        const cnt = Number(row.cnt) || 0
+        totalMaterials += cnt
+        const key = String(row.Department || '').trim().toLowerCase()
+        if (key) materialMap.set(key, (materialMap.get(key) || 0) + cnt)
+      }
+
+      const testMap = new Map()
+      let totalTests = 0
+      for (const row of testsByDeptRes.recordset) {
+        const cnt = Number(row.cnt) || 0
+        totalTests += cnt
+        const key = String(row.Department || '').trim().toLowerCase()
+        if (key) testMap.set(key, (testMap.get(key) || 0) + cnt)
+      }
+
+      const totalResults = Number(resultsCountRes.recordset[0]?.cnt) || 0
+
+      // Sort by DepartmentId ASC to match original ordering
+      const sortedDepts = [...allDepartments].sort(
+        (a, b) => Number(a.DepartmentId) - Number(b.DepartmentId)
+      )
+
+      const departments = sortedDepts.map((dept) => {
+        const deptId = Number(dept.DepartmentId)
+        const nameKey = String(dept.DepartmentName || '').trim().toLowerCase()
+        const codeKey = String(dept.DepartmentCode || '').trim().toLowerCase()
+
+        const staffCount = staffMap.get(deptId) || 0
+        const studentCount = studentMap.get(deptId) || 0
+        const materialCount =
+          (nameKey ? materialMap.get(nameKey) || 0 : 0) +
+          (codeKey && codeKey !== nameKey ? materialMap.get(codeKey) || 0 : 0)
+        const testCount =
+          (nameKey ? testMap.get(nameKey) || 0 : 0) +
+          (codeKey && codeKey !== nameKey ? testMap.get(codeKey) || 0 : 0)
+
+        return {
+          departmentId: dept.DepartmentId,
+          departmentName: dept.DepartmentName,
+          departmentCode: dept.DepartmentCode,
+          prefixCode: dept.PrefixCode,
+          staffCount,
+          studentCount,
+          materialCount,
+          testCount,
+          totalMembers: staffCount + studentCount,
+        }
+      })
+
       return {
-        departmentId: dept.departmentId,
-        departmentName: dept.departmentName,
-        departmentCode: dept.departmentCode,
-        prefixCode: dept.prefixCode,
-        staffCount,
-        studentCount,
-        materialCount,
-        testCount,
-        totalMembers: staffCount + studentCount,
+        totalStaff,
+        totalStudents,
+        totalMaterials,
+        totalTests,
+        totalResults,
+        departments,
       }
     })
 
     res.status(200).json({
       success: true,
-      data: {
-        totalStaff: overall.totalStaff || 0,
-        totalStudents: overall.totalStudents || 0,
-        totalMaterials: overall.totalMaterials || 0,
-        totalTests: overall.totalTests || 0,
-        totalResults: overall.totalResults || 0,
-        departments,
-      },
+      data,
     })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
@@ -103,20 +158,24 @@ exports.createStaff = async (req, res) => {
       return res.status(400).json({ success: false, message: nameValidation.message })
     }
 
-    const existing = await userRepository.findUserByEmail(email)
-    if (existing) {
-      return res.status(400).json({ success: false, message: 'Email already exists' })
-    }
-
-    if (regnum && regnum.trim()) {
-      const regValidation = validateRegNum(regnum.trim(), 'staff')
+    const trimmedRegnum = regnum && regnum.trim() ? regnum.trim().toUpperCase() : ''
+    if (trimmedRegnum) {
+      const regValidation = validateRegNum(trimmedRegnum, 'staff')
       if (!regValidation.valid) {
         return res.status(400).json({ success: false, message: regValidation.message })
       }
-      const regnumExists = await userRepository.findUserByRegnum(regnum.trim().toUpperCase())
-      if (regnumExists) {
-        return res.status(400).json({ success: false, message: 'Registration number already in use' })
-      }
+    }
+
+    const [existing, regnumExists] = await Promise.all([
+      userRepository.findUserByEmail(email),
+      trimmedRegnum ? userRepository.findUserByRegnum(trimmedRegnum) : Promise.resolve(null),
+    ])
+
+    if (existing) {
+      return res.status(400).json({ success: false, message: 'Email already exists' })
+    }
+    if (regnumExists) {
+      return res.status(400).json({ success: false, message: 'Registration number already in use' })
     }
 
     const passwordValidation = validatePassword(password)
@@ -139,6 +198,7 @@ exports.createStaff = async (req, res) => {
     const { Password, password: p, ...data } = staff
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'staff')
 
     res.status(201).json({
@@ -207,6 +267,7 @@ exports.updateStaff = async (req, res) => {
     const { Password, password: p, ...safeStaff } = staff
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'staff')
 
     res.status(200).json({
@@ -230,6 +291,7 @@ exports.deleteStaff = async (req, res) => {
     }
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'staff')
 
     res.status(200).json({
@@ -371,6 +433,7 @@ exports.deleteStudent = async (req, res) => {
     }
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'student')
 
     res.status(200).json({
@@ -439,19 +502,24 @@ exports.createStudent = async (req, res) => {
       return res.status(400).json({ success: false, message: nameValidation.message })
     }
 
-    if (await userRepository.findUserByEmail(email)) {
-      return res.status(400).json({ success: false, message: 'Email already exists' })
-    }
-
-    if (regnum) {
-      const regValidation = validateRegNum(regnum, 'student')
+    const trimmedRegnum = regnum && regnum.trim() ? regnum.trim().toUpperCase() : ''
+    if (trimmedRegnum) {
+      const regValidation = validateRegNum(trimmedRegnum, 'student')
       if (!regValidation.valid) {
         return res.status(400).json({ success: false, message: regValidation.message })
       }
-      const regnumExists = await userRepository.findUserByRegnum(regnum.trim().toUpperCase())
-      if (regnumExists) {
-        return res.status(400).json({ success: false, message: 'Registration number already in use' })
-      }
+    }
+
+    const [emailExists, regnumExists] = await Promise.all([
+      userRepository.findUserByEmail(email),
+      trimmedRegnum ? userRepository.findUserByRegnum(trimmedRegnum) : Promise.resolve(null),
+    ])
+
+    if (emailExists) {
+      return res.status(400).json({ success: false, message: 'Email already exists' })
+    }
+    if (regnumExists) {
+      return res.status(400).json({ success: false, message: 'Registration number already in use' })
     }
 
     const passwordValidation = validatePassword(password)
@@ -477,6 +545,7 @@ exports.createStudent = async (req, res) => {
     const { Password, password: p, ...data } = student
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'student')
 
     res.status(201).json({ success: true, message: 'Student created', data })
@@ -528,6 +597,7 @@ exports.createMaterial = async (req, res) => {
     })
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'material')
 
     res.status(201).json({ success: true, data: material })
@@ -541,6 +611,7 @@ exports.updateMaterial = async (req, res) => {
     const material = await materialRepository.updateMaterial(Number(req.params.id), req.body)
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'material')
 
     res.status(200).json({ success: true, data: material })
@@ -554,6 +625,7 @@ exports.deleteMaterial = async (req, res) => {
     await materialRepository.deleteMaterial(Number(req.params.id))
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'material')
 
     res.status(200).json({ success: true, message: 'Material deleted' })
@@ -602,6 +674,7 @@ exports.createTest = async (req, res) => {
     })
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'test')
 
     res.status(201).json({ success: true, data: test })
@@ -634,6 +707,7 @@ exports.updateTest = async (req, res) => {
     const test = await testRepository.getTestById(Number(req.params.id))
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'test')
 
     res.status(200).json({ success: true, data: test })
@@ -647,6 +721,7 @@ exports.deleteTest = async (req, res) => {
     await testRepository.deleteTest(Number(req.params.id))
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'test')
 
     res.status(200).json({ success: true, message: 'Test deleted' })
@@ -694,6 +769,7 @@ exports.deleteResult = async (req, res) => {
     await submissionRepository.deleteResult(Number(req.params.id))
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'result')
 
     res.status(200).json({ success: true, message: 'Result deleted' })
@@ -769,8 +845,11 @@ exports.uploadBulkStudents = async (req, res) => {
     }
 
     const result = await bulkStudentService.insertBulkStudents(validStudents)
+    userRepository.invalidateUserCache()
+    invalidateStatsCache()
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'student')
 
     res.status(201).json({
@@ -874,8 +953,11 @@ exports.uploadBulkStaff = async (req, res) => {
     }
 
     const result = await bulkStaffService.insertBulkStaff(validStaff)
+    userRepository.invalidateUserCache()
+    invalidateStatsCache()
 
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'staff')
 
     res.status(201).json({
@@ -973,6 +1055,7 @@ exports.uploadBulkMaterials = async (req, res) => {
 
     const result = await bulkMaterialService.insertBulkMaterials(validMaterials)
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'material')
 
     res.status(201).json({
@@ -1043,6 +1126,7 @@ exports.uploadBulkTests = async (req, res) => {
 
     const result = await bulkTestService.insertBulkTests(validTests)
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'test')
 
     res.status(201).json({
@@ -1114,6 +1198,7 @@ exports.uploadBulkResults = async (req, res) => {
 
     const result = await bulkResultService.insertBulkResults(validResults)
     const io = getIo()
+    invalidateStatsCache()
     if (io) io.emit('data_changed', 'result')
 
     res.status(201).json({

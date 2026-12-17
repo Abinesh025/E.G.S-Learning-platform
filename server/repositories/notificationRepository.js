@@ -79,26 +79,37 @@ exports.createBatchNotifications = async (notifications = []) => {
 
   try {
     const created = []
-    for (const n of notifications) {
+    // Chunk size 180 rows * 10 params = 1800 params (< 2100 SQL Server limit)
+    const CHUNK_SIZE = 180
+
+    for (let start = 0; start < notifications.length; start += CHUNK_SIZE) {
+      const slice = notifications.slice(start, start + CHUNK_SIZE)
       const request = new sql.Request(transaction)
-      const result = await request
-        .input('SenderId', sql.NVarChar(50), String(n.senderId))
-        .input('ReceiverId', sql.NVarChar(50), String(n.receiverId))
-        .input('ReceiverRole', sql.VarChar(10), n.receiverRole)
-        .input('Department', sql.NVarChar(100), n.department)
-        .input('Type', sql.VarChar(30), n.type)
-        .input('Title', sql.NVarChar(255), n.title)
-        .input('Message', sql.NVarChar(sql.MAX), n.message)
-        .input('MaterialId', sql.Int, n.materialId || null)
-        .input('TestId', sql.Int, n.testId || null)
-        .input('SubmissionId', sql.Int, n.submissionId || null)
-        .query(`
-          INSERT INTO Notifications (SenderId, ReceiverId, ReceiverRole, Department, Type, Title, Message, MaterialId, TestId, SubmissionId)
-          OUTPUT INSERTED.*
-          VALUES (@SenderId, @ReceiverId, @ReceiverRole, @Department, @Type, @Title, @Message, @MaterialId, @TestId, @SubmissionId)
-        `)
-      created.push(result.recordset[0])
+      const valueTuples = []
+
+      for (let i = 0; i < slice.length; i++) {
+        const n = slice[i]
+        request.input(`s${i}`, sql.NVarChar(50), String(n.senderId))
+        request.input(`r${i}`, sql.NVarChar(50), String(n.receiverId))
+        request.input(`rr${i}`, sql.VarChar(10), n.receiverRole)
+        request.input(`d${i}`, sql.NVarChar(100), n.department)
+        request.input(`ty${i}`, sql.VarChar(30), n.type)
+        request.input(`ti${i}`, sql.NVarChar(255), n.title)
+        request.input(`m${i}`, sql.NVarChar(sql.MAX), n.message)
+        request.input(`mid${i}`, sql.Int, n.materialId || null)
+        request.input(`tid${i}`, sql.Int, n.testId || null)
+        request.input(`sid${i}`, sql.Int, n.submissionId || null)
+        valueTuples.push(`(@s${i}, @r${i}, @rr${i}, @d${i}, @ty${i}, @ti${i}, @m${i}, @mid${i}, @tid${i}, @sid${i})`)
+      }
+
+      const result = await request.query(`
+        INSERT INTO Notifications (SenderId, ReceiverId, ReceiverRole, Department, Type, Title, Message, MaterialId, TestId, SubmissionId)
+        OUTPUT INSERTED.*
+        VALUES ${valueTuples.join(', ')}
+      `)
+      created.push(...result.recordset)
     }
+
     await transaction.commit()
     return created.map(formatNotification)
   } catch (err) {

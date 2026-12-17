@@ -105,11 +105,11 @@ exports.submitTest = async (req, res) => {
     const { answers } = req.body
     const testId = Number(req.params.id)
 
-    const test = await testRepository.getTestById(testId, true)
+    const [test, existing] = await Promise.all([
+      testRepository.getTestById(testId, true),
+      submissionRepository.findExistingResult(req.user._id, testId),
+    ])
     if (!test) return res.status(404).json({ message: 'Test not found' })
-
-    // Prevent duplicate attempts
-    const existing = await submissionRepository.findExistingResult(req.user._id, testId)
     if (existing) {
       return res.status(400).json({ message: 'You already submitted this test' })
     }
@@ -170,21 +170,23 @@ exports.submitTest = async (req, res) => {
       }
     }
 
-    const { result, submission } = await submissionRepository.createSubmissionAndResult({
-      studentId: req.user._id,
-      testId,
-      score,
-      totalMarks,
-      percentage,
-      totalQuestions,
-      smsStatus,
-      smsSentAt,
-      studentAnswerMappings,
-    })
+    const [{ result, submission }, staff] = await Promise.all([
+      submissionRepository.createSubmissionAndResult({
+        studentId: req.user._id,
+        testId,
+        score,
+        totalMarks,
+        percentage,
+        totalQuestions,
+        smsStatus,
+        smsSentAt,
+        studentAnswerMappings,
+      }),
+      userRepository.findUserById(test.createdBy),
+    ])
 
     // Notify staff who created the test
     let warning = null
-    const staff = await userRepository.findUserById(test.createdBy)
     if (!staff) {
       warning = 'Corresponding staff not found for notification, but submission saved.'
     } else {

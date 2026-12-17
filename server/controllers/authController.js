@@ -61,16 +61,17 @@ exports.register = async (req, res) => {
     }
     const normalizedRegnum = regnum.trim().toUpperCase()
 
-    // Duplicate checks
-    const userExists = await userRepository.findUserByEmail(email)
+    // Duplicate checks in parallel
+    const [userExists, regnumExists] = await Promise.all([
+      userRepository.findUserByEmail(email),
+      userRepository.findUserByRegnum(normalizedRegnum),
+    ])
     if (userExists) {
       return res.status(400).json({
         success: false,
         message: 'User already exists',
       })
     }
-
-    const regnumExists = await userRepository.findUserByRegnum(normalizedRegnum)
     if (regnumExists) {
       return res.status(400).json({
         success: false,
