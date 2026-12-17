@@ -84,15 +84,18 @@ const connectDB = async () => {
 
   connectPromise = (async () => {
     try {
-      if (
-        process.platform !== 'win32' &&
-        !process.env.DB_CONNECTION_STRING &&
-        !hasSqlCredentials() &&
-        process.env.DB_TRUSTED_CONNECTION !== 'true'
-      ) {
-        throw new Error(
-          'SQL Server Authentication (DB_USER and DB_PASSWORD) or DB_CONNECTION_STRING is required on Linux. Windows Integrated Authentication is not supported in Linux containers without Kerberos.'
-        )
+      if (process.platform !== 'win32' && !process.env.DB_CONNECTION_STRING) {
+        const lowerServer = server.toLowerCase()
+        if (!process.env.DB_SERVER || lowerServer.startsWith('.\\') || lowerServer.startsWith('(local)')) {
+          throw new Error(
+            `DB_SERVER is currently '${server}', which only works on local Windows. In Render Dashboard -> Environment, set DB_SERVER to a reachable cloud/tunneled SQL Server hostname (and DB_PORT, DB_USER, DB_PASSWORD).`
+          )
+        }
+        if (!hasSqlCredentials() && process.env.DB_TRUSTED_CONNECTION !== 'true') {
+          throw new Error(
+            'SQL Server Authentication (DB_USER and DB_PASSWORD) or DB_CONNECTION_STRING is required on Linux. Windows Integrated Authentication is not supported in Linux containers without Kerberos.'
+          )
+        }
       }
 
       const timeoutMs = (connectTimeoutSec + 3) * 1000
