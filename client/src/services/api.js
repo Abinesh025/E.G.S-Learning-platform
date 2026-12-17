@@ -16,7 +16,7 @@ export const API_BASE_URL = (
 // In dev: VITE_API_URL is not set → baseURL is '' → Vite dev proxy handles /api → localhost:5000
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 0, // No timeout — needed for large video/file uploads
+  timeout: 60000, // 60s timeout prevents infinite (pending) hangs while allowing Render cold starts; uploads pass timeout: 0
 })
 
 api.interceptors.request.use(
@@ -217,7 +217,7 @@ export const studentService = {
 export const materialService = {
   getAll: (params) => api.get('/api/materials', { params }),
   getById: (id) => api.get(`/api/materials/${id}`),
-  upload: (formData, config = {}) => api.post('/api/materials/upload', formData, config),
+  upload: (formData, config = {}) => api.post('/api/materials/upload', formData, { timeout: 0, ...config }),
   update: (id, data) => api.put(`/api/materials/${id}`, data),
   delete: (id) => api.delete(`/api/materials/${id}`),
 }

@@ -130,6 +130,39 @@ const formatUser = (row) => {
   }
 }
 
+const STUDENT_LIST_SELECT_SQL = `
+  SELECT 
+    s.StudentId AS Id, s.StudentId, NULL AS StaffId, NULL AS AdminId,
+    s.Name, s.Email, 'student' AS Role, '' AS Avatar, s.Phone, s.IsActive,
+    s.IsMigrated,
+    s.CreatedAt, s.UpdatedAt,
+    s.Regnum AS StudentRegnum, s.Batch AS StudentBatch,
+    s.Semester AS StudentSemester, s.DepartmentId AS StudentDeptId,
+    s.YearId, y.YearName, y.YearCode, y.YearNumber,
+    NULL AS StaffRegnum, NULL AS Designation, NULL AS StaffDeptId,
+    NULL AS AdminLevel,
+    d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode
+  FROM Students s
+  LEFT JOIN Years y ON s.YearId = y.YearId
+  LEFT JOIN Departments d ON s.DepartmentId = d.DepartmentId
+`
+
+const STAFF_LIST_SELECT_SQL = `
+  SELECT 
+    CAST(st.StaffId AS NVARCHAR(50)) AS Id, NULL AS StudentId, st.StaffId, NULL AS AdminId,
+    st.Name, st.Email, 'staff' AS Role, st.Avatar, st.Phone, st.IsActive,
+    0 AS IsMigrated,
+    st.CreatedAt, st.UpdatedAt,
+    NULL AS StudentRegnum, NULL AS StudentBatch,
+    NULL AS StudentSemester, NULL AS StudentDeptId,
+    NULL AS YearId, NULL AS YearName, NULL AS YearCode, NULL AS YearNumber,
+    st.Regnum AS StaffRegnum, st.Designation, st.DepartmentId AS StaffDeptId,
+    NULL AS AdminLevel,
+    d.DepartmentId, d.DepartmentName, d.DepartmentCode, d.PrefixCode
+  FROM Staff st
+  LEFT JOIN Departments d ON st.DepartmentId = d.DepartmentId
+`
+
 const STUDENT_SELECT_SQL = `
   SELECT 
     s.StudentId AS Id, s.StudentId, NULL AS StaffId, NULL AS AdminId,
@@ -756,9 +789,9 @@ exports.getAllUsers = async ({ role, department, departmentId, yearId, year, sem
       const result = await request.query(`
         SELECT 
           s.StudentId AS Id, s.StudentId, NULL AS StaffId, NULL AS AdminId,
-          s.Name, s.Email, s.Password, 'student' AS Role, '' AS Avatar, s.Phone, s.IsActive,
+          s.Name, s.Email, 'student' AS Role, '' AS Avatar, s.Phone, s.IsActive,
           s.IsMigrated,
-          NULL AS OtpHash, NULL AS OtpExpiresAt, NULL AS OtpPurpose, 0 AS OtpVerified, s.CreatedAt, s.UpdatedAt,
+          s.CreatedAt, s.UpdatedAt,
           s.Regnum AS StudentRegnum, s.Batch AS StudentBatch,
           s.Semester AS StudentSemester, s.DepartmentId AS StudentDeptId,
           s.YearId, y.YearName, y.YearCode, y.YearNumber,
@@ -784,7 +817,7 @@ exports.getAllUsers = async ({ role, department, departmentId, yearId, year, sem
     }
 
     const result = await request.query(`
-      ${STUDENT_SELECT_SQL}
+      ${STUDENT_LIST_SELECT_SQL}
       ${whereClause}
       ORDER BY s.CreatedAt DESC
     `)
@@ -819,9 +852,9 @@ exports.getAllUsers = async ({ role, department, departmentId, yearId, year, sem
       const result = await request.query(`
         SELECT 
           CAST(st.StaffId AS NVARCHAR(50)) AS Id, NULL AS StudentId, st.StaffId, NULL AS AdminId,
-          st.Name, st.Email, st.Password, 'staff' AS Role, st.Avatar, st.Phone, st.IsActive,
+          st.Name, st.Email, 'staff' AS Role, st.Avatar, st.Phone, st.IsActive,
           0 AS IsMigrated,
-          st.OtpHash, st.OtpExpiresAt, st.OtpPurpose, st.OtpVerified, st.CreatedAt, st.UpdatedAt,
+          st.CreatedAt, st.UpdatedAt,
           NULL AS StudentRegnum, NULL AS StudentBatch,
           NULL AS StudentSemester, NULL AS StudentDeptId,
           NULL AS YearId, NULL AS YearName, NULL AS YearCode, NULL AS YearNumber,
@@ -846,7 +879,7 @@ exports.getAllUsers = async ({ role, department, departmentId, yearId, year, sem
     }
 
     const result = await request.query(`
-      ${STAFF_SELECT_SQL}
+      ${STAFF_LIST_SELECT_SQL}
       ${whereClause}
       ORDER BY st.CreatedAt DESC
     `)
