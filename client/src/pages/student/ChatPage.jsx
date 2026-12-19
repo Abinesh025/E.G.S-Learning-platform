@@ -180,8 +180,10 @@ export default function ChatPage() {
           <LoadingSpinner minHeight="min-h-[140px]" />
         )}
         {messages?.map((m, i) => {
-          const isMe = m.sender?._id === user?._id || m.sender === user?._id
-          const name = m.sender?.name || 'Unknown'
+          const senderId = m.sender?._id ?? m.sender?.id ?? m.sender
+          const myId = user?._id ?? user?.id
+          const isMe = Boolean(senderId && myId && String(senderId) === String(myId))
+          const name = m.sender?.name || (isMe ? (user?.name || 'You') : 'Unknown')
           const initials = name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()
 
           return (

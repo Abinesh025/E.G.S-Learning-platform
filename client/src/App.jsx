@@ -114,9 +114,14 @@ const routeTitles = {
   '/admin/logs': 'System & Application Logs',
   '/admin/settings': 'Settings',
   '/student/placement/on-campus': 'On-Campus Placement Rounds',
+  '/student/placement/off-campus': 'Off-Campus Placement Preparation',
   '/student/placement/aptitude-test': 'Online Aptitude Test',
   '/student/placement/registration': 'Registration Round Guide',
+  '/student/placement/group-discussion': 'Group Discussion Preparation',
   '/student/placement/coding-rounds': 'Coding Rounds & DSA Preparation',
+  '/student/placement/technical-interview': 'Technical Interview Preparation',
+  '/student/placement/managerial-interview': 'Managerial Interview Preparation',
+  '/student/placement/hr-interview': 'HR Interview Preparation',
   '/student/resume': 'Resume Templates',
 }
 
@@ -141,6 +146,7 @@ import PlacementOffCampus from './pages/student/PlacementOffCampus'
 import Rounds from './pages/student/Rounds'
 import RegisterRounds from './pages/student/RegisterRounds'
 import CodingRounds from './pages/student/CodingRounds'
+import PlacementRoundGuide from './pages/student/PlacementRoundGuide'
 
 function AppRoutes() {
   const { user, loading } = useAuth()
@@ -201,11 +207,16 @@ function AppRoutes() {
         <Route path="/student/eee" element={<ProtectedRoute role="student"><Layout><EEE /></Layout></ProtectedRoute>} />
         <Route path="/student/mech" element={<ProtectedRoute role="student"><Layout><MechEnggSyllabus /></Layout></ProtectedRoute>} />
         <Route path="/student/civil" element={<ProtectedRoute role="student"><Layout><CivilEnggTopics /></Layout></ProtectedRoute>} />
+        <Route path="/student/placement" element={<ProtectedRoute role="student" requirePlacementDept={true}><Navigate to="/student/placement/on-campus" replace /></ProtectedRoute>} />
         <Route path="/student/placement/on-campus" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><Rounds /></Layout></ProtectedRoute>} />
         <Route path="/student/placement/off-campus" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><PlacementOffCampus /></Layout></ProtectedRoute>} />
         <Route path="/student/placement/aptitude-test" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><PlacementOnCampus /></Layout></ProtectedRoute>} />
         <Route path="/student/placement/registration" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><RegisterRounds /></Layout></ProtectedRoute>} />
+        <Route path="/student/placement/group-discussion" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><PlacementRoundGuide roundKey="group-discussion" /></Layout></ProtectedRoute>} />
         <Route path="/student/placement/coding-rounds" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><CodingRounds /></Layout></ProtectedRoute>} />
+        <Route path="/student/placement/technical-interview" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><PlacementRoundGuide roundKey="technical-interview" /></Layout></ProtectedRoute>} />
+        <Route path="/student/placement/managerial-interview" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><PlacementRoundGuide roundKey="managerial-interview" /></Layout></ProtectedRoute>} />
+        <Route path="/student/placement/hr-interview" element={<ProtectedRoute role="student" requirePlacementDept={true}><Layout><PlacementRoundGuide roundKey="hr-interview" /></Layout></ProtectedRoute>} />
         <Route path="/student/resume" element={<ProtectedRoute role="student"><Layout><Resume /></Layout></ProtectedRoute>} />
 
         {/* Staff routes */}

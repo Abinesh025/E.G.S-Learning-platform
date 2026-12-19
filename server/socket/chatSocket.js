@@ -48,12 +48,21 @@ const initSocket = (server) => {
     // ── Send message ─────────────────────────────
     socket.on('sendMessage', async (data) => {
       try {
-        const { sender, receiver, room, content, message, messageType = 'text', audioUrl = '', fileUrl = '' } = data
+        const { sender, receiver, room, content, message, messageType = 'text', audioUrl = '', fileUrl = '' } = data || {}
         const messageText = content || message || ''
+        const cleanSenderId = sender !== undefined && sender !== null ? String(sender).trim() : ''
+        if (!cleanSenderId || cleanSenderId === 'NaN' || cleanSenderId === 'undefined') {
+          console.warn('Ignored sendMessage with invalid sender:', sender)
+          return
+        }
+        const cleanReceiverId =
+          receiver !== undefined && receiver !== null && String(receiver).trim() !== ''
+            ? String(receiver).trim()
+            : null
 
         const newMessage = await messageRepository.createMessage({
-          senderId: Number(sender),
-          receiverId: receiver ? Number(receiver) : null,
+          senderId: cleanSenderId,
+          receiverId: cleanReceiverId,
           room: room || '',
           message: messageText,
           messageType,

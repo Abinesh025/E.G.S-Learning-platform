@@ -68,7 +68,7 @@ exports.createMessage = async ({
 
 const ACCOUNT_SOURCE = `
   (
-    SELECT StudentId AS AccountId, Name, Email, Avatar, 'student' AS Role FROM Students
+    SELECT StudentId AS AccountId, Name, Email, '' AS Avatar, 'student' AS Role FROM Students
     UNION ALL
     SELECT CAST(StaffId AS NVARCHAR(50)) AS AccountId, Name, Email, Avatar, 'staff' AS Role FROM Staff
     UNION ALL

@@ -20,8 +20,8 @@ exports.sendMessage = async (req, res) => {
     }
 
     const createdMessage = await messageRepository.createMessage({
-      senderId: req.user._id,
-      receiverId: Number(receiverId),
+      senderId: String(req.user._id).trim(),
+      receiverId: String(receiverId).trim(),
       message: text || message || '',
       messageType,
       fileUrl,
@@ -53,7 +53,7 @@ exports.getChatHistory = async (req, res) => {
       })
     }
 
-    const messages = await messageRepository.getDirectMessages(req.user._id, Number(userId))
+    const messages = await messageRepository.getDirectMessages(String(req.user._id).trim(), String(userId).trim())
 
     res.status(200).json({
       success: true,

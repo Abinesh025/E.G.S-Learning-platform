@@ -127,7 +127,7 @@ exports.getNotificationsByUser = async (userId) => {
         n.*,
         COALESCE(st.Name, std.Name, a.Name, 'System') AS SenderName,
         COALESCE(st.Email, std.Email, a.Email, '') AS SenderEmail,
-        COALESCE(st.Avatar, std.Avatar, a.Avatar, '') AS SenderAvatar,
+        COALESCE(st.Avatar, a.Avatar, '') AS SenderAvatar,
         CASE 
           WHEN st.StaffId IS NOT NULL THEN 'staff'
           WHEN std.StudentId IS NOT NULL THEN 'student'

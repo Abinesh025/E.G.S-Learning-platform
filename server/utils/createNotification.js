@@ -53,8 +53,8 @@ const createNotifications = async ({
     const notificationsData = receivers.map((receiver) => {
       const receiverId = receiver._id || receiver.UserId || receiver
       return {
-        senderId: Number(senderId),
-        receiverId: Number(receiverId),
+        senderId: String(senderId).trim(),
+        receiverId: String(receiverId).trim(),
         receiverRole,
         department,
         type,

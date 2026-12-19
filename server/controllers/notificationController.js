@@ -23,7 +23,7 @@ const markAllAsRead = async (req, res) => {
   try {
     const pool = await getPool()
     await pool.request()
-      .input('ReceiverId', sql.Int, req.user._id)
+      .input('ReceiverId', sql.NVarChar(50), String(req.user._id))
       .query(`
         UPDATE Notifications 
         SET IsRead = 1, UpdatedAt = SYSUTCDATETIME() 
@@ -51,7 +51,7 @@ const deleteAllNotification = async (req, res) => {
   try {
     const pool = await getPool()
     await pool.request()
-      .input('ReceiverId', sql.Int, req.user._id)
+      .input('ReceiverId', sql.NVarChar(50), String(req.user._id))
       .query(`DELETE FROM Notifications WHERE ReceiverId = @ReceiverId`)
 
     return res.status(200).json({ success: true, message: 'All the Notification are Deleted Successfully' })
