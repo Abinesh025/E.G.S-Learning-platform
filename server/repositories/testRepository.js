@@ -339,8 +339,55 @@ exports.getTestById = async (testId, includeCorrectAnswer = false) => {
 
 exports.deleteTest = async (testId) => {
   const pool = await getPool()
-  const result = await pool.request()
-    .input('TestId', sql.Int, testId)
-    .query(`DELETE FROM Tests WHERE TestId = @TestId`)
-  return result.rowsAffected[0] > 0
+  const numericTestId = Number(testId)
+  const transaction = new sql.Transaction(pool)
+  await transaction.begin()
+
+  try {
+    // 1. Delete StudentAnswers referencing this test's results, questions, or options
+    await new sql.Request(transaction)
+      .input('TestId', sql.Int, numericTestId)
+      .query(`
+        DELETE sa
+        FROM StudentAnswers sa
+        WHERE sa.ResultId IN (SELECT ResultId FROM Results WHERE TestId = @TestId)
+           OR sa.QuestionId IN (SELECT QuestionId FROM TestQuestions WHERE TestId = @TestId)
+           OR sa.SelectedOptionId IN (
+             SELECT qo.OptionId
+             FROM QuestionOptions qo
+             INNER JOIN TestQuestions tq ON qo.QuestionId = tq.QuestionId
+             WHERE tq.TestId = @TestId
+           )
+      `)
+
+    // 2. Delete Notifications referencing this test or its submissions
+    //    (CK_Notifications_ExclusiveArc forbids nulling TestId/SubmissionId)
+    await new sql.Request(transaction)
+      .input('TestId', sql.Int, numericTestId)
+      .query(`
+        DELETE FROM Notifications
+        WHERE TestId = @TestId
+           OR SubmissionId IN (SELECT SubmissionId FROM TestSubmissions WHERE TestId = @TestId)
+      `)
+
+    // 3. Delete Results and TestSubmissions
+    await new sql.Request(transaction)
+      .input('TestId', sql.Int, numericTestId)
+      .query(`DELETE FROM Results WHERE TestId = @TestId`)
+
+    await new sql.Request(transaction)
+      .input('TestId', sql.Int, numericTestId)
+      .query(`DELETE FROM TestSubmissions WHERE TestId = @TestId`)
+
+    // 4. Delete Test (cascades to TestQuestions -> QuestionOptions)
+    const result = await new sql.Request(transaction)
+      .input('TestId', sql.Int, numericTestId)
+      .query(`DELETE FROM Tests WHERE TestId = @TestId`)
+
+    await transaction.commit()
+    return result.rowsAffected[0] > 0
+  } catch (error) {
+    await transaction.rollback()
+    throw error
+  }
 }
